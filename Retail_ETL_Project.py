@@ -1,0 +1,303 @@
+# Databricks notebook source
+from pyspark.sql.functions import *
+
+# COMMAND ----------
+
+# Read product dimension table
+product = spark.table("product_details")
+
+# Read retail dataset 1
+retail1 = spark.table("retail_data_1")
+
+# Read retail dataset 2
+retail2 = spark.table("retail_data_2")
+
+# COMMAND ----------
+
+# Display product table
+display(product)
+
+# Display retail dataset 1
+display(retail1)
+
+# Display retail dataset 2
+display(retail2)
+
+# COMMAND ----------
+
+# Merge both retail datasets into one dataset
+retail_df = retail1.union(retail2)
+
+# Display combined dataset
+display(retail_df)
+
+# COMMAND ----------
+
+# Remove duplicate transactions
+retail_df = retail_df.dropDuplicates()
+
+print("Duplicate records removed successfully")
+
+# COMMAND ----------
+
+# Replace null values in important columns
+retail_df = retail_df.fillna({
+    "quantity": 1,
+    "discount": 0,
+    "category": "Unknown"
+})
+
+print("Missing values handled successfully")
+
+# COMMAND ----------
+
+# Standardize product names
+retail_df = retail_df.withColumn(
+    "product_name",
+    lower(trim(col("product_name")))
+)
+
+# Standardize city names
+retail_df = retail_df.withColumn(
+    "city",
+    initcap(trim(col("city")))
+)
+
+# Standardize category names
+retail_df = retail_df.withColumn(
+    "category",
+    lower(trim(col("category")))
+)
+
+print("Text standardization completed")
+
+# COMMAND ----------
+
+# Convert transaction_date column into proper date format
+retail_df = retail_df.withColumn(
+    "transaction_date",
+    to_date(col("transaction_date"))
+)
+
+print("Date formatting completed")
+
+# COMMAND ----------
+
+# Keep only records where quantity is greater than 0
+retail_df = retail_df.filter(
+    col("quantity") > 0
+)
+
+print("Invalid quantity records removed")
+
+# COMMAND ----------
+
+# Mask customer email addresses
+# Example: abcd@gmail.com -> ab****@gmail.com
+retail_df = retail_df.withColumn(
+    "email",
+    regexp_replace(
+        col("email"),
+        r"(^.{2}).*(@.*$)",
+        r"$1****$2"
+    )
+)
+
+print("Email masking completed")
+
+# COMMAND ----------
+
+# Mask customer phone numbers
+# Example: 9876543210 -> XXXXXX3210
+retail_df = retail_df.withColumn(
+    "phone",
+    concat(
+        lit("XXXXXX"),
+        right(col("phone").cast("string"), lit(4))
+    )
+)
+
+print("Phone masking completed")
+
+# COMMAND ----------
+
+# Revenue Formula:
+# Revenue = (Price * Quantity) - Discount
+
+retail_df = retail_df.withColumn(
+    "revenue",
+    (col("price") * col("quantity")) - col("discount")
+)
+
+print("Revenue calculation completed")
+
+# COMMAND ----------
+
+# Safely convert transaction_date column
+# Invalid dates will become NULL instead of throwing errors
+
+retail_df = retail_df.withColumn(
+    "transaction_date",
+    expr("try_to_timestamp(transaction_date, 'dd-MM-yyyy')")
+)
+
+print("Date conversion completed successfully")
+
+# COMMAND ----------
+
+# DBTITLE 1,Join final dataset
+# Join retail transactions with product details
+# Rebuild the final cleaned dataset here using safe date parsing
+safe_retail_df = retail1.union(retail2).dropDuplicates()
+
+safe_retail_df = safe_retail_df.fillna({
+    "quantity": 1,
+    "discount": 0,
+    "category": "Unknown"
+})
+
+safe_retail_df = safe_retail_df.withColumn(
+    "product_name",
+    lower(trim(col("product_name")))
+).withColumn(
+    "city",
+    initcap(trim(col("city")))
+).withColumn(
+    "category",
+    lower(trim(col("category")))
+).withColumn(
+    "transaction_date",
+    expr("coalesce(try_to_timestamp(transaction_date, 'dd-MM-yyyy'), try_to_timestamp(transaction_date, 'MM-dd-yyyy'), try_to_timestamp(transaction_date))")
+).filter(
+    col("quantity") > 0
+).withColumn(
+    "email",
+    regexp_replace(
+        col("email"),
+        r"(^.{2}).*(@.*$)",
+        r"$1****$2"
+    )
+).withColumn(
+    "phone",
+    concat(
+        lit("XXXXXX"),
+        expr("right(cast(phone as string), 4)")
+    )
+).withColumn(
+    "revenue",
+    (col("price") * col("quantity")) - col("discount")
+)
+
+
+# Rename product columns to avoid duplicate columns
+product_clean = product.select(
+    "product_id",
+    col("product_name").alias("master_product_name"),
+    col("category").alias("master_category"),
+    col("price").alias("master_price")
+)
+
+# ============================================
+# JOIN RETAIL DATA WITH PRODUCT TABLE
+# ============================================
+
+final_df = safe_retail_df.join(
+    product_clean,
+    on="product_id",
+    how="left"
+)
+
+# Display final dataset
+display(final_df)
+
+print("Final ETL pipeline completed successfully")
+
+# COMMAND ----------
+
+# ============================================
+# KPI 1 - TOTAL REVENUE
+# ============================================
+
+# Calculate total revenue generated
+
+final_df.select(
+    sum("revenue").alias("Total_Revenue")
+).show()
+
+# COMMAND ----------
+
+# ============================================
+# KPI 2 - REVENUE BY CATEGORY
+# ============================================
+
+# Calculate revenue generated by each category
+
+category_revenue = final_df.groupBy(
+    "master_category"
+).sum(
+    "revenue"
+)
+
+# Display category-wise revenue
+display(category_revenue)
+
+# COMMAND ----------
+
+# ============================================
+# KPI 3 - REVENUE BY CITY
+# ============================================
+
+# Calculate revenue generated by each city
+
+city_revenue = final_df.groupBy(
+    "city"
+).sum(
+    "revenue"
+)
+
+# Display city-wise revenue
+display(city_revenue)
+
+# COMMAND ----------
+
+# ============================================
+# KPI 4 - TOP SELLING PRODUCTS
+# ============================================
+
+# Calculate top selling products
+
+top_products = final_df.groupBy(
+    "master_product_name"
+).sum(
+    "quantity"
+)
+
+# Display top-selling products
+display(top_products)
+
+# COMMAND ----------
+
+# ============================================
+# SAVE FINAL DATASET AS TABLE
+# ============================================
+
+# Save transformed dataset into catalog table
+
+final_df.write \
+    .mode("overwrite") \
+    .saveAsTable("final_retail_dataset")
+
+print("Final dataset table created successfully")
+
+# COMMAND ----------
+
+# Convert Spark DataFrame to Pandas
+pandas_df = final_df.toPandas()
+
+# Save dataset as CSV
+pandas_df.to_csv(
+    "/Workspace/Users/sanjana8220@gmail.com//final_retail_dataset.csv",
+    index=False
+)
+
+print("Dataset exported successfully")
